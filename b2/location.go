@@ -5,8 +5,9 @@ import (
 	"net/url"
 	"strings"
 
-	"gomodules.xyz/stow"
 	"gopkg.in/kothar/go-backblaze.v0"
+
+	"gomodules.xyz/stow"
 )
 
 type location struct {

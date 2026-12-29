@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
 	"github.com/cheekybits/is"
+
 	"gomodules.xyz/stow"
 	"gomodules.xyz/stow/test"
 )
@@ -59,15 +59,14 @@ func TestEtagCleanup(t *testing.T) {
 func TestPrepMetadataSuccess(t *testing.T) {
 	is := is.New(t)
 
-	m := make(map[string]*string)
-	m["one"] = aws.String("two")
-	m["3"] = aws.String("4")
-	m["ninety-nine"] = aws.String("100")
+	m := make(map[string]string)
+	m["one"] = "two"
+	m["3"] = "4"
+	m["ninety-nine"] = "100"
 
 	m2 := make(map[string]interface{})
 	for key, value := range m {
-		str := *value
-		m2[key] = str
+		m2[key] = value
 	}
 
 	returnedMap, err := prepMetadata(m2)
@@ -104,14 +103,16 @@ func TestV2SigningEnabled(t *testing.T) {
 	is := is.New(t)
 
 	//check v2 singing occurs
+	requests := 0
 	v2Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		is.True(strings.HasPrefix(r.Header.Get("Authorization"), "AWS access-key:"))
 		w.Header().Add("ETag", "something")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer v2Server.Close()
 
-	uri, err := url.Parse(v2Server.URL + "/testing")
+	uri, err := url.Parse(v2Server.URL + "/testing/key")
 	is.NoErr(err)
 
 	config := stow.ConfigMap{
@@ -126,15 +127,19 @@ func TestV2SigningEnabled(t *testing.T) {
 	is.NoErr(err)
 	_, _ = location.ItemByURL(uri)
 
+	is.True(requests > 0)
+
 	//check v2 signing does not occur
+	requests = 0
 	v4Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		is.False(strings.HasPrefix(r.Header.Get("Authorization"), "AWS access-key:"))
 		w.Header().Add("ETag", "something")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer v4Server.Close()
 
-	uri, err = url.Parse(v4Server.URL + "/testing")
+	uri, err = url.Parse(v4Server.URL + "/testing/key")
 	is.NoErr(err)
 
 	config = stow.ConfigMap{
@@ -148,4 +153,5 @@ func TestV2SigningEnabled(t *testing.T) {
 	location, err = stow.Dial("s3", config)
 	is.NoErr(err)
 	_, _ = location.ItemByURL(uri)
+	is.True(requests > 0)
 }

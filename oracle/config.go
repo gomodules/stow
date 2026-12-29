@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ncw/swift"
+
 	"gomodules.xyz/stow"
 )
 
