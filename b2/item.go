@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"gomodules.xyz/stow"
-
 	"github.com/pkg/errors"
 	"gopkg.in/kothar/go-backblaze.v0"
+
+	"gomodules.xyz/stow"
 )
 
 type item struct {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cheekybits/is"
+
 	"gomodules.xyz/stow"
 )
 

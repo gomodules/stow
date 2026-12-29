@@ -8,8 +8,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
-	"gomodules.xyz/stow"
 	"gopkg.in/kothar/go-backblaze.v0"
+
+	"gomodules.xyz/stow"
 )
 
 type container struct {

@@ -4,8 +4,9 @@ import (
 	"errors"
 	"net/url"
 
-	"gomodules.xyz/stow"
 	"gopkg.in/kothar/go-backblaze.v0"
+
+	"gomodules.xyz/stow"
 )
 
 // Config key constants.

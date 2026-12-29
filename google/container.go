@@ -7,8 +7,9 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/pkg/errors"
-	"gomodules.xyz/stow"
 	"google.golang.org/api/iterator"
+
+	"gomodules.xyz/stow"
 )
 
 type Container struct {

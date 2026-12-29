@@ -1,14 +1,14 @@
 package azure
 
 import (
-	"net/http"
-
 	"errors"
 	"fmt"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"net/http"
 	"net/url"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+
 	"gomodules.xyz/stow"
 )
 
