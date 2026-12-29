@@ -2,13 +2,14 @@ package s3
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"strings"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"gomodules.xyz/stow"
@@ -19,7 +20,7 @@ type container struct {
 	// name is needed to retrieve items.
 	name string
 	// client is responsible for performing the requests.
-	client *s3.S3
+	client *s3.Client
 	// region describes the AWS Availability Zone of the S3 Bucket.
 	region         string
 	customEndpoint string
@@ -45,7 +46,7 @@ func (c *container) Item(id string) (stow.Item, error) {
 // Items sends a request to retrieve a list of items that are prepended with
 // the prefix argument. The 'cursor' variable facilitates pagination.
 func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.ItemPage, error) {
-	itemLimit := int64(count)
+	itemLimit := int32(count)
 
 	params := &s3.ListObjectsV2Input{
 		Bucket:     aws.String(c.Name()),
@@ -54,34 +55,34 @@ func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.I
 		Prefix:     &prefix,
 	}
 
-	response, err := c.client.ListObjectsV2(params)
+	response, err := c.client.ListObjectsV2(context.TODO(), params)
 	if err != nil {
 		return nil, errors.Wrap(err, "Items, listing objects")
 	}
 
 	prefixes := make([]string, len(response.CommonPrefixes))
 	for i, prefix := range response.CommonPrefixes {
-		prefixes[i] = *prefix.Prefix
+		prefixes[i] = aws.ToString(prefix.Prefix)
 	}
 
 	containerItems := make([]stow.Item, 0, len(response.Contents)) // Allocate space for the Item slice.
 	for _, object := range response.Contents {
-		if *object.StorageClass == "GLACIER" {
+		if object.StorageClass == types.ObjectStorageClassGlacier {
 			continue
 		}
-		etag := cleanEtag(*object.ETag) // Copy etag value and remove the strings.
-		object.ETag = &etag             // Assign the value to the object field representing the item.
+		etag := cleanEtag(aws.ToString(object.ETag)) // Copy etag value and remove the strings.
+		storageClass := string(object.StorageClass)
 
 		newItem := &item{
 			container: c,
 			client:    c.client,
 			properties: properties{
-				ETag:         object.ETag,
+				ETag:         &etag,
 				Key:          object.Key,
 				LastModified: object.LastModified,
 				Owner:        object.Owner,
 				Size:         object.Size,
-				StorageClass: object.StorageClass,
+				StorageClass: &storageClass,
 			},
 		}
 		containerItems = append(containerItems, newItem)
@@ -90,8 +91,14 @@ func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.I
 	// Create a marker and determine if the list of items to retrieve is complete.
 	// If not, the last file is the input to the value of after which item to start
 	startAfter := ""
-	if *response.IsTruncated {
-		startAfter = containerItems[len(containerItems)-1].Name()
+	if aws.ToBool(response.IsTruncated) {
+		switch {
+		case len(containerItems) > 0:
+			startAfter = containerItems[len(containerItems)-1].Name()
+		case len(response.Contents) > 0:
+			// every object of this page was skipped (glacier), keep paging past them
+			startAfter = aws.ToString(response.Contents[len(response.Contents)-1].Key)
+		}
 	}
 
 	return &stow.ItemPage{Prefixes: prefixes, Items: containerItems, Cursor: startAfter}, nil
@@ -113,7 +120,7 @@ func (c *container) RemoveItem(id string) error {
 		Key:    aws.String(id),
 	}
 
-	_, err := c.client.DeleteObject(params)
+	_, err := c.client.DeleteObject(context.TODO(), params)
 	if err != nil {
 		return errors.Wrapf(err, "RemoveItem, deleting object %+v", params)
 	}
@@ -131,23 +138,23 @@ func (c *container) Put(name string, r io.Reader, size int64, metadata map[strin
 		return nil, errors.Wrap(err, "unable to create or update item, preparing metadata")
 	}
 
-	uploader := s3manager.NewUploaderWithClient(c.client)
-	_, err = uploader.Upload(&s3manager.UploadInput{
+	uploader := manager.NewUploader(c.client)
+	_, err = uploader.Upload(context.TODO(), &s3.PutObjectInput{
 		Bucket:   aws.String(c.name), // Required
 		Key:      aws.String(name),   // Required
 		Body:     r,
-		Metadata: mdPrepped, // map[string]*string
+		Metadata: mdPrepped, // map[string]string
 	})
 
 	if err != nil {
 		return nil, errors.Wrap(err, "PutObject, putting object")
 	}
-	i, err := c.client.HeadObject(&s3.HeadObjectInput{
+	i, err := c.client.HeadObject(context.TODO(), &s3.HeadObjectInput{
 		Key:    aws.String(name),
 		Bucket: aws.String(c.name),
 	})
 	var etag string
-	if i.ETag != nil && err == nil {
+	if err == nil && i.ETag != nil {
 		etag = cleanEtag(*i.ETag)
 	}
 
@@ -190,19 +197,25 @@ func (c *container) getItem(id string) (*item, error) {
 		Key:    aws.String(id),
 	}
 
-	res, err := c.client.HeadObject(params)
+	res, err := c.client.HeadObject(context.TODO(), params)
 	if err != nil {
 		// stow needs ErrNotFound to pass the test but amazon returns an opaque error
-		if aerr, ok := err.(awserr.Error); ok && aerr.Code() == "NotFound" {
+		if isNotFound(err) {
 			return nil, stow.ErrNotFound
 		}
 		return nil, errors.Wrap(err, "getItem, getting the object")
 	}
 
-	etag := cleanEtag(*res.ETag) // etag string value contains quotations. Remove them.
+	etag := cleanEtag(aws.ToString(res.ETag)) // etag string value contains quotations. Remove them.
 	md, err := parseMetadata(res.Metadata)
 	if err != nil {
 		return nil, errors.Wrap(err, "unable to retrieve Item information, parsing metadata")
+	}
+
+	// HeadObject omits the header for STANDARD, aws-sdk-go v1 then had a nil here.
+	var storageClass string
+	if res.StorageClass != "" {
+		storageClass = string(res.StorageClass)
 	}
 
 	i := &item{
@@ -214,7 +227,7 @@ func (c *container) getItem(id string) (*item, error) {
 			LastModified: res.LastModified,
 			Owner:        nil, // not returned in the response.
 			Size:         res.ContentLength,
-			StorageClass: res.StorageClass,
+			StorageClass: &storageClass,
 			Metadata:     md,
 		},
 	}
@@ -258,27 +271,27 @@ func cleanEtag(etag string) string {
 	return etag
 }
 
-// prepMetadata parses a raw map into the native type required by S3 to set metadata (map[string]*string).
+// prepMetadata parses a raw map into the native type required by S3 to set metadata (map[string]string).
 // TODO: validation for key values. This function also assumes that the value of a key value pair is a string.
-func prepMetadata(md map[string]interface{}) (map[string]*string, error) {
-	m := make(map[string]*string, len(md))
+func prepMetadata(md map[string]interface{}) (map[string]string, error) {
+	m := make(map[string]string, len(md))
 	for key, value := range md {
 		strValue, valid := value.(string)
 		if !valid {
 			return nil, errors.Errorf(`value of key '%s' in metadata must be of type string`, key)
 		}
-		m[key] = aws.String(strValue)
+		m[key] = strValue
 	}
 	return m, nil
 }
 
 // The first letter of a dash separated key value is capitalized, so perform a ToLower on it.
 // This Key transformation of returning lowercase is consistent with other locations..
-func parseMetadata(md map[string]*string) (map[string]interface{}, error) {
+func parseMetadata(md map[string]string) (map[string]interface{}, error) {
 	m := make(map[string]interface{}, len(md))
 	for key, value := range md {
 		k := strings.ToLower(key)
-		m[k] = *value
+		m[k] = value
 	}
 	return m, nil
 }
