@@ -7,18 +7,16 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"testing"
 
 	"gomodules.xyz/stow"
+	"gomodules.xyz/stow/test"
 )
 
 // TestEmulator exercises the backend against an s3-compatible server. It needs
 // S3ENDPOINT (e.g. http://127.0.0.1:8333) and the S3ACCESSKEYID / S3SECRETKEY
 // pair; S3V2SIGNING=true switches to signature v2.
-//
-// It does not run the shared test.All suite: that suite round trips item.URL()
-// through ItemByURL, which for a custom endpoint never worked (URL() carries
-// the bucket in the path, ItemByURL reads it from the host).
 func TestEmulator(t *testing.T) {
 	endpoint := os.Getenv("S3ENDPOINT")
 	if endpoint == "" || os.Getenv("S3ACCESSKEYID") == "" || os.Getenv("S3SECRETKEY") == "" {
@@ -65,7 +63,7 @@ func TestEmulator(t *testing.T) {
 	check(c.(stow.Container).(interface{ HasWriteAccess() error }).HasWriteAccess())
 
 	// put, metadata, etag, size, odd key characters
-	keys := []string{"a/one", "a/two", "a/three", "b/four", "with space/and+plus?.txt"}
+	keys := []string{"a/one", "a/two", "a/three", "b/four", "top", "with space/and+plus?.txt", "with space/#%&=ü.txt"}
 	for _, k := range keys {
 		it, err := c.Put(k, bytes.NewReader([]byte("hello "+k)), int64(len("hello "+k)), map[string]interface{}{"Stowmetadata": "foo"})
 		check(err)
@@ -128,12 +126,79 @@ func TestEmulator(t *testing.T) {
 		t.Fatalf("range %q", b)
 	}
 
-	// ItemByURL with the documented custom endpoint form s3://<bucket>/<key>
-	u, _ := url.Parse("s3://" + name + "/a/one")
-	byURL, err := loc.ItemByURL(u)
+	// Browse with a delimiter, over every page size
+	for _, count := range []int{1, 2, 3, 100} {
+		for _, tc := range []struct {
+			prefix, delimiter string
+			items, prefixes   []string
+		}{
+			{"", "/", []string{"top"}, []string{"a/", "b/", "with space/"}},
+			{"a/", "/", []string{"a/one", "a/three", "a/two"}, nil},
+			{"a", "/", nil, []string{"a/"}},
+			{"a/t", "h", []string{"a/two"}, []string{"a/th"}},
+		} {
+			var items, prefixes []string
+			cursor := stow.CursorStart
+			for pages := 0; ; pages++ {
+				if pages > 20 {
+					t.Fatalf("Browse(%q, %q, %d) does not end", tc.prefix, tc.delimiter, count)
+				}
+				page, err := c.Browse(tc.prefix, tc.delimiter, cursor, count)
+				check(err)
+				if len(page.Items)+len(page.Prefixes) > count {
+					t.Fatalf("Browse(%q, %q, %d) page %v %v", tc.prefix, tc.delimiter, count, page.Items, page.Prefixes)
+				}
+				for _, i := range page.Items {
+					items = append(items, i.ID())
+				}
+				for _, p := range page.Prefixes {
+					// SeaweedFS keeps the directory HasWriteAccess emptied
+					if p != ".trash/" {
+						prefixes = append(prefixes, p)
+					}
+				}
+				if cursor = page.Cursor; stow.IsCursorEnd(cursor) {
+					break
+				}
+			}
+			if !slices.Equal(items, tc.items) || !slices.Equal(prefixes, tc.prefixes) {
+				t.Fatalf("Browse(%q, %q, %d) = %q %q, want %q %q", tc.prefix, tc.delimiter, count, items, prefixes, tc.items, tc.prefixes)
+			}
+		}
+	}
+	// Items stays recursive
+	all, _, err := c.Items("", stow.CursorStart, 100)
 	check(err)
-	if byURL.ID() != "a/one" {
-		t.Fatalf("ItemByURL id %q", byURL.ID())
+	if len(all) != len(keys) {
+		t.Fatalf("recursive listing %v", all)
+	}
+
+	// ItemByURL with every URL form of a custom endpoint
+	ep, err := url.Parse(endpointWithScheme(endpoint, true))
+	check(err)
+	for _, k := range keys {
+		it, err := c.Item(k)
+		check(err)
+		parsed, err := url.Parse(it.URL().String())
+		check(err)
+		for _, u := range []*url.URL{
+			it.URL(),
+			parsed,
+			{Scheme: "s3", Host: name, Path: "/" + k},
+			{Scheme: ep.Scheme, Host: ep.Host, Path: "/" + name + "/" + k},
+			{Scheme: ep.Scheme, Host: name + "." + ep.Host, Path: "/" + k},
+		} {
+			// go through the string form, as a stored URL would
+			if u.Host != "" {
+				u, err = url.Parse(u.String())
+				check(err)
+			}
+			byURL, err := loc.ItemByURL(u)
+			check(err)
+			if byURL.ID() != k {
+				t.Fatalf("ItemByURL(%q) id %q != %q", u, byURL.ID(), k)
+			}
+		}
 	}
 
 	// multipart upload through the upload manager (> 5 MiB part size)
@@ -157,4 +222,20 @@ func TestEmulator(t *testing.T) {
 	for _, k := range append(keys, "big") {
 		check(c.RemoveItem(k))
 	}
+}
+
+// TestEmulatorSuite runs the shared suite, which expects an empty location.
+func TestEmulatorSuite(t *testing.T) {
+	endpoint := os.Getenv("S3ENDPOINT")
+	if endpoint == "" || os.Getenv("S3ACCESSKEYID") == "" || os.Getenv("S3SECRETKEY") == "" {
+		t.Skip("skipping test because missing one or more of S3ENDPOINT S3ACCESSKEYID S3SECRETKEY")
+	}
+	test.All(t, "s3", stow.ConfigMap{
+		"access_key_id": os.Getenv("S3ACCESSKEYID"),
+		"secret_key":    os.Getenv("S3SECRETKEY"),
+		"region":        "us-east-1",
+		"endpoint":      endpoint,
+		"disable_ssl":   "true",
+		"v2_signing":    os.Getenv("S3V2SIGNING"),
+	})
 }

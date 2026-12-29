@@ -44,16 +44,29 @@ func (c *container) Item(id string) (stow.Item, error) {
 	return c.getItem(id)
 }
 
-// Items sends a request to retrieve a list of items that are prepended with
-// the prefix argument. The 'cursor' variable facilitates pagination.
+// Browse sends a request to retrieve a page of items and common prefixes that
+// start with the prefix argument. With a delimiter, keys that contain it after
+// the prefix are rolled up into prefixes. The 'cursor' variable facilitates
+// pagination, and is only valid for the same prefix and delimiter.
 func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.ItemPage, error) {
 	itemLimit := int32(count)
 
 	params := &s3.ListObjectsV2Input{
-		Bucket:     aws.String(c.Name()),
-		StartAfter: &cursor,
-		MaxKeys:    &itemLimit,
-		Prefix:     &prefix,
+		Bucket:  aws.String(c.Name()),
+		MaxKeys: &itemLimit,
+		Prefix:  &prefix,
+	}
+	// A recursive listing resumes after the last key of the previous page. That
+	// does not work with a delimiter: a page may end in a common prefix, and
+	// starting after it returns the same prefix again. S3's own continuation
+	// token is the cursor then.
+	if delimiter == "" {
+		params.StartAfter = &cursor
+	} else {
+		params.Delimiter = &delimiter
+		if cursor != stow.CursorStart {
+			params.ContinuationToken = &cursor
+		}
 	}
 
 	response, err := c.client.ListObjectsV2(context.TODO(), params)
@@ -94,6 +107,11 @@ func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.I
 	startAfter := ""
 	if aws.ToBool(response.IsTruncated) {
 		switch {
+		case delimiter != "":
+			startAfter = aws.ToString(response.NextContinuationToken)
+			if startAfter == "" {
+				return nil, errors.New("Items, listing objects: truncated response without a continuation token")
+			}
 		case len(containerItems) > 0:
 			startAfter = containerItems[len(containerItems)-1].Name()
 		case len(response.Contents) > 0:
