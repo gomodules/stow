@@ -130,7 +130,7 @@ func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.I
 	cc := c.client.ServiceClient().NewContainerClient(c.id)
 	if delimiter == "" {
 		page, err := cc.NewListBlobsFlatPager(&azcontainer.ListBlobsFlatOptions{
-			Prefix: pfx, Marker: marker, MaxResults: to.Ptr(int32(count)),
+			Prefix: pfx, Marker: marker, MaxResults: maxResults(count),
 		}).NextPage(context.Background())
 		if err != nil {
 			return nil, err
@@ -138,7 +138,7 @@ func (c *container) Browse(prefix, delimiter, cursor string, count int) (*stow.I
 		blobs, next = page.Segment.BlobItems, page.NextMarker
 	} else {
 		page, err := cc.NewListBlobsHierarchyPager(delimiter, &azcontainer.ListBlobsHierarchyOptions{
-			Prefix: pfx, Marker: marker, MaxResults: to.Ptr(int32(count)),
+			Prefix: pfx, Marker: marker, MaxResults: maxResults(count),
 		}).NextPage(context.Background())
 		if err != nil {
 			return nil, err
@@ -304,4 +304,13 @@ func (c *container) HasWriteAccess() error {
 func isNotFound(err error) bool {
 	var re *azcore.ResponseError
 	return stderrors.As(err, &re) && re.StatusCode == http.StatusNotFound
+}
+
+// maxResults leaves the page size to the service when count is zero or less,
+// sending it would be rejected.
+func maxResults(count int) *int32 {
+	if count <= 0 {
+		return nil
+	}
+	return to.Ptr(int32(count))
 }

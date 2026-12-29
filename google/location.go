@@ -56,7 +56,7 @@ func (l *Location) Containers(prefix string, cursor string, count int) ([]stow.C
 	}
 
 	var buckets []*storage.BucketAttrs
-	next, err := iterator.NewPager(it, count, cursor).NextPage(&buckets)
+	next, err := iterator.NewPager(it, pageSize(count), cursor).NextPage(&buckets)
 	if err != nil {
 		return nil, "", err
 	}

@@ -33,6 +33,25 @@ func TestStowAzurite(t *testing.T) {
 		return azuriteLocation{&location{config: cfg, client: c}}, nil
 	}, func(u *url.URL) bool { return false }, func(stow.Config) error { return nil })
 
+	l, err := stow.Dial("azurite", stow.ConfigMap{"account": account, "key": key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := l.CreateContainer("stow-zero-page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A page size of zero means the service default.
+	if _, _, err := c.Items(stow.NoPrefix, stow.CursorStart, 0); err != nil {
+		t.Error(err)
+	}
+	if _, _, err := l.Containers(stow.NoPrefix, stow.CursorStart, 0); err != nil {
+		t.Error(err)
+	}
+	if err := l.RemoveContainer(c.ID()); err != nil {
+		t.Fatal(err)
+	}
+
 	test.All(t, "azurite", stow.ConfigMap{"account": account, "key": key})
 }
 

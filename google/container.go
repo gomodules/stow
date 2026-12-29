@@ -54,7 +54,7 @@ func (c *Container) Browse(prefix string, delimiter string, cursor string, count
 	it := c.client.Bucket(c.name).Objects(context.Background(), q)
 
 	var objects []*storage.ObjectAttrs
-	next, err := iterator.NewPager(it, count, cursor).NextPage(&objects)
+	next, err := iterator.NewPager(it, pageSize(count), cursor).NextPage(&objects)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +81,15 @@ func (c *Container) Browse(prefix string, delimiter string, cursor string, count
 	return &stow.ItemPage{Prefixes: prefixes, Items: containerItems, Cursor: next}, nil
 }
 
+// pageSize maps a count of zero or less to the service's default page size,
+// iterator.NewPager panics on it.
+func pageSize(count int) int {
+	if count <= 0 {
+		return 1000
+	}
+	return count
+}
+
 // Items retrieves a list of items that are prepended with
 // the prefix argument. The 'cursor' variable facilitates pagination.
 func (c *Container) Items(prefix, cursor string, count int) ([]stow.Item, string, error) {
@@ -104,10 +113,14 @@ func (c *Container) Put(name string, r io.Reader, size int64, metadata map[strin
 		return nil, err
 	}
 
-	// The writer must outlive this call until Close, so no cancellable context.
-	w := c.client.Bucket(c.name).Object(name).NewWriter(context.Background())
+	// Close commits whatever has been written, so the only way to abandon a
+	// failed upload is to cancel the writer's context.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := c.client.Bucket(c.name).Object(name).NewWriter(ctx)
 	w.Metadata = mdPrepped
 	if _, err := io.Copy(w, r); err != nil {
+		cancel()
 		_ = w.Close()
 		return nil, err
 	}

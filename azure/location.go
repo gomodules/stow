@@ -43,7 +43,7 @@ func (l *location) CreateContainer(name string) (stow.Container, error) {
 
 func (l *location) Containers(prefix, cursor string, count int) ([]stow.Container, string, error) {
 	opts := &service.ListContainersOptions{
-		MaxResults: to.Ptr(int32(count)),
+		MaxResults: maxResults(count),
 	}
 	if prefix != "" {
 		opts.Prefix = to.Ptr(prefix)
